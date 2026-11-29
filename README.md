@@ -46,7 +46,7 @@ KnockThru reads poses only as often as a knock could need, so what it costs depe
 
 | Situation | Pose reads | Cost |
 |---|---|---|
-| Headset taken off | 20 a second, no knock looking | 0.05% CPU, 20 wakeups a second, with the controllers off, still, or moving |
+| Headset taken off | none, only a check every 100 ms for the headset coming back | 0.05% CPU, 20 wakeups a second, with the controllers off, still, or moving |
 | Standby, no controller tracked, taps off | 20 a second | 0.05% CPU, 20 wakeups a second |
 | Controllers still, taps off | 100 a second | not measured on a Frame |
 | Controller moving, all of `together`, `surface` and `headset` on | up to 1000 a second | not measured on a Frame |
