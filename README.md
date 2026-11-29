@@ -40,7 +40,22 @@ With **Tap on headset** on, the same replay also runs the tap recordings:
 
 With taps on, `play`, `noise`, `straps`, and every controller recording keep the results above, and no tap counts in any of them. A tap is judged by whether it changes how the head is moving, not by how fast the head goes, so tapping while you walk or turn your head still works: in the sway recording the head was moving at up to 0.55 m/s as the taps landed, and 29 of about 30 taps were heard.
 
-In standby, KnockThru 1.4.0 uses 0.05% of one CPU core and wakes 20 times a second, measured on a Frame with `scripts/measure.sh 60`. With **Tap on headset** on, it reads the headset every 3 ms while you wear it: 0.60% of a core and 346 wakeups a second. Read every 2 ms, that was 0.73% and 514. As soon as you take the headset off, the Frame's proximity sensor tells SteamVR, and KnockThru stops reading poses and looking for knocks of any kind until you put it back on, back to 0.05% and 20 wakeups a second whether the controllers are off, still, or moving. The battery gauge can't tell the difference: those runs read 3399, 3469, and 3512 mW against 3489 mW before, while one run alone swung between 2728 and 6150 mW.
+### Resource use
+
+KnockThru reads poses only as often as a knock could need, so what it costs depends on what you're doing. CPU and wakeups are one CPU core on a Frame, measured with `scripts/measure.sh 60`:
+
+| Situation | Pose reads | Cost |
+|---|---|---|
+| Headset taken off | 20 a second, no knock looking | 0.05% CPU, 20 wakeups a second, with the controllers off, still, or moving |
+| Standby, no controller tracked, taps off | 20 a second | 0.05% CPU, 20 wakeups a second |
+| Controllers still, taps off | 100 a second | not measured on a Frame |
+| Controller moving, all of `together`, `surface` and `headset` on | up to 1000 a second | not measured on a Frame |
+| Controller moving, **surface knocks off** | 1000 a second only within 25 cm of the headset or with the controllers within 20 cm of each other, otherwise 100 | replayed on the recordings: 37% of the reads while playing, 30% while clapping and waving, with every headset and together knock and every action unchanged |
+| **Tap on headset** on, headset worn | every 3 ms | 0.60% CPU, 346 wakeups a second (every 2 ms was 0.73% and 514) |
+
+Calibration, a bug report recording, and the guided tour read at full speed everywhere. A blocked game or a paused KnockThru stops the 3 ms reads. If you don't use surface knocks (knocks on a table or your leg), leave `surface` out of `knock_types` in the [settings file](docs/settings.md) to save the most while you play.
+
+The battery gauge can't tell the difference between these: those runs read 3399, 3469, and 3512 mW against 3489 mW before, while one run alone swung between 2728 and 6150 mW. [How the app works](docs/how-the-app-works.md) explains the rates.
 
 ## Install
 
