@@ -947,7 +947,7 @@ void knock_zone_replay_tests() {
         KnockDetector detector(config);
         std::vector<Knock> knocks;
         for (const auto& row : rows) {
-            detector.push(row.device, row.t, row.position, row.velocity);
+            detector.push(row.device, row.t, row.position, row.velocity, row.angular);
             detector.poll(row.t);
             for (const auto& knock : detector.take_knocks())
                 if (knock.kind != KnockKind::Surface) knocks.push_back(knock);
@@ -957,7 +957,7 @@ void knock_zone_replay_tests() {
     std::vector<std::pair<std::string, DetectorConfig>> configs{{"default", test_config()}};
     for (const auto kind : {KnockKind::Together, KnockKind::Headset}) {
         Calibration calibration;
-        calibration[kind] = calibrate(to_string(kind), kind).result();
+        calibration[kind] = calibrate(read_recording(to_string(kind), nullptr, true), kind).result();
         DetectorConfig config;
         apply_calibration(calibration, config);
         configs.emplace_back(std::string(to_string(kind)) + " calibrated", config);
@@ -969,7 +969,7 @@ void knock_zone_replay_tests() {
             const auto rows = load(path(name));
             int everywhere_reads = 0, zoned_reads = 0;
             const auto everywhere_rows = as_read(rows, &everywhere_reads);
-            const auto zoned_rows = as_read(rows, &zoned_reads, false);
+            const auto zoned_rows = as_read(rows, &zoned_reads, false, false);
             const auto everywhere = replay_rows(everywhere_rows, config);
             const auto zoned = replay_rows(zoned_rows, config);
             const bool same = std::equal(everywhere.begin(), everywhere.end(), zoned.begin(), zoned.end(),
