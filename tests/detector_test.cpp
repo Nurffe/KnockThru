@@ -935,38 +935,67 @@ void calibration_tests() {
     check(calibration_count("finger-soft", KnockKind::Finger) >= 10, "finger-soft: 10 knocks counted");
 }
 
-} // namespace
-
-// With surface knocks off, the knock zones must hear every knock and set that reading fast everywhere
-// hears, and read far less while playing.
+// With surface knocks off, the knock zones must hear every headset and together knock, at the same moment
+// and strength, and every action that reading fast everywhere hears, and read far less while playing. Also
+// at calibrated thresholds, whose approach speeds the slower reads before a zone could lower.
 void knock_zone_replay_tests() {
     std::cout << "knock zone replays\n";
-    auto config = test_config();
-    config.enabled[static_cast<int>(KnockKind::Surface)] = false;
     const auto path = [](const char* name) {
         return std::string(KNOCKTHRU_TEST_DATA) + "/" + name + ".csv.gz";
     };
-    for (const auto* name : {"together", "headset", "fast", "mixed", "surface", "leg", "leg-doubles", "play",
-             "noise", "straps"}) {
-        const auto rows = load(path(name));
-        int everywhere_reads = 0, zoned_reads = 0;
-        const auto everywhere = replay_rows(as_read(rows, &everywhere_reads), config);
-        const auto zoned = replay_rows(as_read(rows, &zoned_reads, false), config);
-        const bool same = std::equal(everywhere.begin(), everywhere.end(), zoned.begin(), zoned.end(),
-            [](const KnockEvent& a, const KnockEvent& b) {
-                return a.kind == b.kind && a.count == b.count && std::abs(a.t - b.t) < 0.02;
-            });
-        check(same,
-            std::string(name) + ": the zones find the same " + std::to_string(everywhere.size())
-                + " actions, found " + std::to_string(zoned.size()) + ", in "
-                + std::to_string(100 * zoned_reads / std::max(everywhere_reads, 1)) + "% of the reads");
-        if (std::string(name) == "play" && !std::getenv("KNOCKTHRU_TEST_RATE"))
-            check(zoned_reads < 0.7 * everywhere_reads, "play: the zones read under 70% as often");
+    const auto zone_knocks = [](const std::vector<Row>& rows, const DetectorConfig& config) {
+        KnockDetector detector(config);
+        std::vector<Knock> knocks;
+        for (const auto& row : rows) {
+            detector.push(row.device, row.t, row.position, row.velocity);
+            detector.poll(row.t);
+            for (const auto& knock : detector.take_knocks())
+                if (knock.kind != KnockKind::Surface) knocks.push_back(knock);
+        }
+        return knocks;
+    };
+    std::vector<std::pair<std::string, DetectorConfig>> configs{{"default", test_config()}};
+    for (const auto kind : {KnockKind::Together, KnockKind::Headset}) {
+        Calibration calibration;
+        calibration[kind] = calibrate(to_string(kind), kind).result();
+        DetectorConfig config;
+        apply_calibration(calibration, config);
+        configs.emplace_back(std::string(to_string(kind)) + " calibrated", config);
+    }
+    for (auto& [label, config] : configs) {
+        config.enabled[static_cast<int>(KnockKind::Surface)] = false;
+        for (const auto* name : {"together", "headset", "fast", "mixed", "surface", "leg", "leg-doubles",
+                 "play", "noise", "straps"}) {
+            const auto rows = load(path(name));
+            int everywhere_reads = 0, zoned_reads = 0;
+            const auto everywhere_rows = as_read(rows, &everywhere_reads);
+            const auto zoned_rows = as_read(rows, &zoned_reads, false);
+            const auto everywhere = replay_rows(everywhere_rows, config);
+            const auto zoned = replay_rows(zoned_rows, config);
+            const bool same = std::equal(everywhere.begin(), everywhere.end(), zoned.begin(), zoned.end(),
+                [](const KnockEvent& a, const KnockEvent& b) {
+                    return a.kind == b.kind && a.count == b.count && a.t == b.t;
+                });
+            const auto knocks = zone_knocks(everywhere_rows, config),
+                       zoned_knocks = zone_knocks(zoned_rows, config);
+            const bool same_knocks = std::equal(knocks.begin(), knocks.end(), zoned_knocks.begin(),
+                zoned_knocks.end(), [](const Knock& a, const Knock& b) {
+                    return a.kind == b.kind && a.t == b.t && a.peak == b.peak && a.source == b.source;
+                });
+            check(same && same_knocks,
+                label + ", " + name + ": the zones hear the same " + std::to_string(knocks.size())
+                    + " headset and together knocks and " + std::to_string(everywhere.size())
+                    + " actions, in " + std::to_string(100 * zoned_reads / std::max(everywhere_reads, 1))
+                    + "% of the reads");
+            if (std::string(name) == "play" && !std::getenv("KNOCKTHRU_TEST_RATE"))
+                check(zoned_reads < 0.7 * everywhere_reads,
+                    label + ", play: the zones read under 70% as often");
+        }
     }
 }
 
-// With file arguments, replays each recording, such as a knockthru-knocks.csv.gz
-// from a bug report, and prints every knock and action instead of testing.
+} // namespace
+
 // KNOCKTHRU_TEST_SET applies the reporter's calibrated thresholds.
 int main(int argc, char** argv) {
     if (argc > 1) {

@@ -31,7 +31,9 @@ public:
     bool finger = false;
     std::chrono::milliseconds finger_fast{3};
     // Headset knocks landed 0.13 to 0.18 m from the headset and together knocks 0.07 to 0.15 m apart in the
-    // recordings. The margin covers the 10 ms until the medium read sees a controller arrive at 2 m/s.
+    // recordings. The margin is for the 10 ms until the medium read sees a controller arrive: 7 cm at the
+    // headset, 5 cm for two controllers closing in together. The replays hear every headset and together
+    // knock the same as reading fast everywhere, also at calibrated thresholds.
     bool anywhere = true; // surface knocks are on
     double near_headset = 0.25; // m, a controller this close to the headset could knock it
     double near_together = 0.20; // m, controllers this close could knock together

@@ -153,7 +153,7 @@ private:
             }
             rate.finger = finger_;
             rate.anywhere = anywhere_;
-            const bool in_zone = rate.near(positions[0], positions[1], positions[2]);
+            const bool in_zone = rate.anywhere || rate.near(positions[0], positions[1], positions[2]);
             ticker.tick(rate.next(t, controllers, fastest, in_zone), now);
         }
     }
