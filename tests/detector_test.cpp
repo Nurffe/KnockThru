@@ -369,9 +369,14 @@ std::optional<PoseRate> test_rate() {
 // picks. Each read returns the latest pose of each device, stamped with the
 // read time. The recordings keep only changed controller poses, so a read
 // between two of them returns the earlier one again, as SteamVR does.
-std::vector<Row> as_read(const std::vector<Row>& rows, int* reads = nullptr, bool finger = false) {
+// `anywhere` is PoseRate's: false reads fast only near a knock, as with surface knocks off.
+std::vector<Row> as_read(
+    const std::vector<Row>& rows, int* reads = nullptr, bool finger = false, bool anywhere = true) {
     auto rate = test_rate();
-    if (rate) rate->finger = finger;
+    if (rate) {
+        rate->finger = finger;
+        rate->anywhere = anywhere;
+    }
     std::array<std::optional<Row>, 3> latest;
     std::vector<Row> out;
     int count = 0;
@@ -381,15 +386,17 @@ std::vector<Row> as_read(const std::vector<Row>& rows, int* reads = nullptr, boo
         if (rate && !rate->due(t)) continue;
         int controllers = 0;
         double fastest = 0;
+        std::array<const Vec3*, 3> positions{};
         for (const auto& row : latest) {
             if (!row) continue;
+            positions[static_cast<int>(row->device)] = &row->position;
             out.push_back({t, row->device, row->position, row->velocity, row->angular});
             if (row->device == Device::Hmd) continue;
             ++controllers;
             const auto& v = row->velocity;
             fastest = std::max(fastest, std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]));
         }
-        if (rate) rate->read(t, controllers, fastest);
+        if (rate) rate->read(t, controllers, fastest, rate->near(positions[0], positions[1], positions[2]));
         ++count;
     }
     if (reads) *reads = count;
@@ -455,6 +462,43 @@ void pose_rate_tests() {
     check(reads_between(finger_read, 1.05, 1.4) >= 110 && reads_between(finger_read, 1.05, 1.4) <= 120,
         "with finger taps on, a still controller reads at 333 Hz: "
             + std::to_string(reads_between(finger_read, 1.05, 1.4)));
+}
+
+// With surface knocks off, a moving controller reads fast only near the headset or the other controller,
+// and the 100 Hz still read checks for that.
+void knock_zone_tests() {
+    std::cout << "knock zones\n";
+    // The right controller moves at 0.5 m/s all along: far from everything, then 15 cm from the headset,
+    // then far again, then 10 cm from the left controller, both far from the headset.
+    std::vector<Row> rows;
+    for (int ms = 0; ms < 4000; ++ms) {
+        const double t = ms / 1000.0;
+        rows.push_back({t, Device::Hmd, {0, 1.6, 0}, {0, 0.001 * (ms % 2 ? 1 : -1), 0}});
+        const double jitter = 0.001 * (ms % 2 ? 1 : -1);
+        const Vec3 right = ms < 1000 ? Vec3{0.6, 1.0, 0}
+            : ms < 2000              ? Vec3{0.15, 1.6, 0}
+            : ms < 3000              ? Vec3{0.6, 1.0, 0}
+                                     : Vec3{-0.5, 1.0, 0.1};
+        rows.push_back({t, Device::Right, right, {0.5 + jitter, 0, 0}});
+        rows.push_back({t, Device::Left, {-0.5, 1.0, 0}, {0, jitter, 0}});
+    }
+    const auto reads_between = [](const std::vector<Row>& read, double from, double to) {
+        std::vector<double> times;
+        for (const auto& row : read)
+            if (row.t >= from && row.t < to && (times.empty() || times.back() != row.t))
+                times.push_back(row.t);
+        return times.size();
+    };
+    if (std::getenv("KNOCKTHRU_TEST_RATE")) return;
+    const auto zoned = as_read(rows, nullptr, false, false);
+    check(reads_between(zoned, 0.1, 1) <= 92, "zones: a controller moving far from a knock reads at 100 Hz");
+    check(reads_between(zoned, 1.01, 2) >= 980, "zones: moving 15 cm from the headset reads at 1 kHz");
+    check(reads_between(zoned, 2.02, 3) <= 100, "zones: moving away again drops to 100 Hz at once");
+    check(
+        reads_between(zoned, 3.01, 4) >= 980, "zones: moving 10 cm from the other controller reads at 1 kHz");
+    const auto anywhere = as_read(rows);
+    check(reads_between(anywhere, 0.1, 1) >= 890,
+        "anywhere: a moving controller reads at 1 kHz wherever it is");
 }
 
 // KNOCKTHRU_TEST_SET="controller_peak=60,max_speed_after=0.4" overrides
@@ -893,6 +937,34 @@ void calibration_tests() {
 
 } // namespace
 
+// With surface knocks off, the knock zones must hear every knock and set that reading fast everywhere
+// hears, and read far less while playing.
+void knock_zone_replay_tests() {
+    std::cout << "knock zone replays\n";
+    auto config = test_config();
+    config.enabled[static_cast<int>(KnockKind::Surface)] = false;
+    const auto path = [](const char* name) {
+        return std::string(KNOCKTHRU_TEST_DATA) + "/" + name + ".csv.gz";
+    };
+    for (const auto* name : {"together", "headset", "fast", "mixed", "surface", "leg", "leg-doubles", "play",
+             "noise", "straps"}) {
+        const auto rows = load(path(name));
+        int everywhere_reads = 0, zoned_reads = 0;
+        const auto everywhere = replay_rows(as_read(rows, &everywhere_reads), config);
+        const auto zoned = replay_rows(as_read(rows, &zoned_reads, false), config);
+        const bool same = std::equal(everywhere.begin(), everywhere.end(), zoned.begin(), zoned.end(),
+            [](const KnockEvent& a, const KnockEvent& b) {
+                return a.kind == b.kind && a.count == b.count && std::abs(a.t - b.t) < 0.02;
+            });
+        check(same,
+            std::string(name) + ": the zones find the same " + std::to_string(everywhere.size())
+                + " actions, found " + std::to_string(zoned.size()) + ", in "
+                + std::to_string(100 * zoned_reads / std::max(everywhere_reads, 1)) + "% of the reads");
+        if (std::string(name) == "play" && !std::getenv("KNOCKTHRU_TEST_RATE"))
+            check(zoned_reads < 0.7 * everywhere_reads, "play: the zones read under 70% as often");
+    }
+}
+
 // With file arguments, replays each recording, such as a knockthru-knocks.csv.gz
 // from a bug report, and prints every knock and action instead of testing.
 // KNOCKTHRU_TEST_SET applies the reporter's calibrated thresholds.
@@ -908,7 +980,9 @@ int main(int argc, char** argv) {
     slow_read_finger_test();
     asleep_gap_test();
     pose_rate_tests();
+    knock_zone_tests();
     replay_tests();
+    knock_zone_replay_tests();
     calibration_tests();
     calibrated_replay_tests();
     return finish();

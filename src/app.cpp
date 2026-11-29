@@ -384,6 +384,9 @@ void App::run() {
         const bool finger = taps && (guided || (!config_.paused && !idle && !blocked));
         poses_.set_asleep(idle && !guided);
         poses_.set_finger(finger);
+        // Surface knocks can land anywhere, so only with them off do the other kinds read fast in their
+        // zones. The detector's config, so calibration, which turns every kind on, reads fast everywhere.
+        poses_.set_anywhere(detector_.config().enabled[static_cast<int>(KnockKind::Surface)]);
         poses_.take(samples_);
 #ifdef KNOCKTHRU_TEST_HOOK
         replay_poses(t);
