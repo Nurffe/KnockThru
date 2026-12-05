@@ -190,7 +190,8 @@ std::optional<PoseRate> test_rate() {
 // picks. Each read returns the latest pose of each device, stamped with the
 // read time. The recordings keep only changed controller poses, so a read
 // between two of them returns the earlier one again, as SteamVR does.
-std::vector<Row> as_read(const std::vector<Row>& rows, int* reads = nullptr) {
+// `anywhere` false reads fast only near a knock, as with surface knocks off.
+std::vector<Row> as_read(const std::vector<Row>& rows, int* reads = nullptr, bool anywhere = true) {
     auto rate = test_rate();
     std::array<std::optional<Row>, 3> latest;
     std::vector<Row> out;
@@ -204,19 +205,60 @@ std::vector<Row> as_read(const std::vector<Row>& rows, int* reads = nullptr) {
         if (rate && t < next - 0.0005) continue;
         int controllers = 0;
         double fastest = 0;
+        std::array<const Vec3*, 3> positions{};
         for (const auto& row : latest) {
             if (!row) continue;
+            positions[static_cast<int>(row->device)] = &row->position;
             out.push_back({t, row->device, row->position, row->velocity});
             if (row->device == Device::Hmd) continue;
             ++controllers;
             const auto& v = row->velocity;
             fastest = std::max(fastest, std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]));
         }
-        if (rate) next = t + std::chrono::duration<double>(rate->next(t, controllers, fastest)).count();
+        if (rate) {
+            const bool in_zone = anywhere || rate->near(positions[0], positions[1], positions[2]);
+            next = t + std::chrono::duration<double>(rate->next(t, controllers, fastest, in_zone)).count();
+        }
         ++count;
     }
     if (reads) *reads = count;
     return out;
+}
+
+// With surface knocks off, a moving controller reads fast only near the headset or the other controller,
+// and the 100 Hz still read checks for that.
+void knock_zone_tests() {
+    std::cout << "knock zones\n";
+    if (std::getenv("KNOCKTHRU_TEST_RATE")) return;
+    // The right controller moves at 0.5 m/s all along: far from everything, then 15 cm from the headset,
+    // then far again, then 10 cm from the left controller, both far from the headset.
+    std::vector<Row> rows;
+    for (int ms = 0; ms < 4000; ++ms) {
+        const double t = ms / 1000.0;
+        const double jitter = 0.001 * (ms % 2 ? 1 : -1);
+        const Vec3 right = ms < 1000 ? Vec3{0.6, 1.0, 0}
+            : ms < 2000              ? Vec3{0.15, 1.6, 0}
+            : ms < 3000              ? Vec3{0.6, 1.0, 0}
+                                     : Vec3{-0.5, 1.0, 0.1};
+        rows.push_back({t, Device::Hmd, {0, 1.6, 0}, {0, jitter, 0}});
+        rows.push_back({t, Device::Right, right, {0.5 + jitter, 0, 0}});
+        rows.push_back({t, Device::Left, {-0.5, 1.0, 0}, {0, jitter, 0}});
+    }
+    const auto reads_between = [](const std::vector<Row>& read, double from, double to) {
+        std::vector<double> times;
+        for (const auto& row : read)
+            if (row.t >= from && row.t < to && (times.empty() || times.back() != row.t))
+                times.push_back(row.t);
+        return times.size();
+    };
+    const auto zoned = as_read(rows, nullptr, false);
+    check(reads_between(zoned, 0.1, 1) <= 92, "zones: a controller moving far from a knock reads at 100 Hz");
+    check(reads_between(zoned, 1.01, 2) >= 980, "zones: moving 15 cm from the headset reads at 1 kHz");
+    check(reads_between(zoned, 2.02, 3) <= 100, "zones: moving away again drops to 100 Hz at once");
+    check(
+        reads_between(zoned, 3.01, 4) >= 980, "zones: moving 10 cm from the other controller reads at 1 kHz");
+    check(reads_between(as_read(rows), 0.1, 1) >= 890,
+        "anywhere: a moving controller reads at 1 kHz wherever it is");
 }
 
 // The headset alone reads at the idle rate. Once a controller turns on, the
@@ -298,9 +340,10 @@ std::vector<Row> read_recording(const std::string& name, int* reads = nullptr) {
 }
 
 // Feeds rows to a detector, with explain mode on if `explain`. `verbose` prints every knock, spike, sequence,
-// and action as it goes, and needs explain mode for the spikes and sequences.
-std::vector<KnockEvent> replay_rows(
-    const std::vector<Row>& rows, const DetectorConfig& config, bool explain = false, bool verbose = false) {
+// and action as it goes, and needs explain mode for the spikes and sequences. `knocks`, if given, collects
+// every headset and together knock.
+std::vector<KnockEvent> replay_rows(const std::vector<Row>& rows, const DetectorConfig& config,
+    bool explain = false, bool verbose = false, std::vector<Knock>* knocks = nullptr) {
     KnockDetector detector(config);
     detector.set_explain(explain);
     std::vector<KnockEvent> events;
@@ -322,6 +365,9 @@ std::vector<KnockEvent> replay_rows(
                 std::cout << "    " << event->t << " " << to_string(event->kind) << "x" << event->count
                           << "\n";
         }
+        if (knocks)
+            for (const auto& knock : detector.take_knocks())
+                if (knock.kind != KnockKind::Surface) knocks->push_back(knock);
         if (event) events.push_back(*event);
     }
     if (!rows.empty())
@@ -515,6 +561,49 @@ void calibrated_replay_tests() {
     check(replay_events("straps", config).empty(), "soft calibration: no actions in straps");
 }
 
+// With surface knocks off, the knock zones must hear every headset and together knock, at the same moment
+// and strength, and every action that reading fast everywhere hears, and read far less while playing. Also
+// at calibrated thresholds, whose approach speeds the slower reads before a zone could lower.
+void knock_zone_replay_tests() {
+    std::cout << "knock zone replays\n";
+    std::vector<std::pair<std::string, DetectorConfig>> configs{{"default", test_config()}};
+    for (const auto kind : {KnockKind::Together, KnockKind::Headset}) {
+        Calibration calibration;
+        calibration[kind] = calibrate(to_string(kind), kind).result();
+        DetectorConfig config;
+        apply_calibration(calibration, config);
+        configs.emplace_back(std::string(to_string(kind)) + " calibrated", config);
+    }
+    for (auto& [label, config] : configs) config.enabled[static_cast<int>(KnockKind::Surface)] = false;
+    for (const auto* name : {"together", "headset", "fast", "mixed", "surface", "leg", "leg-doubles", "play",
+             "noise", "straps"}) {
+        const auto rows = load(std::string(KNOCKTHRU_TEST_DATA) + "/" + name + ".csv.gz");
+        int everywhere_reads = 0, zoned_reads = 0;
+        const auto everywhere_rows = as_read(rows, &everywhere_reads);
+        const auto zoned_rows = as_read(rows, &zoned_reads, false);
+        const int percent = 100 * zoned_reads / std::max(everywhere_reads, 1);
+        for (const auto& [label, config] : configs) {
+            std::vector<Knock> knocks, zoned_knocks;
+            const auto everywhere = replay_rows(everywhere_rows, config, false, false, &knocks);
+            const auto zoned = replay_rows(zoned_rows, config, false, false, &zoned_knocks);
+            const bool same = std::equal(everywhere.begin(), everywhere.end(), zoned.begin(), zoned.end(),
+                                  [](const KnockEvent& a, const KnockEvent& b) {
+                                      return a.kind == b.kind && a.count == b.count && a.t == b.t;
+                                  })
+                && std::equal(knocks.begin(), knocks.end(), zoned_knocks.begin(), zoned_knocks.end(),
+                    [](const Knock& a, const Knock& b) {
+                        return a.kind == b.kind && a.t == b.t && a.peak == b.peak && a.source == b.source;
+                    });
+            check(same,
+                label + ", " + name + ": the zones hear the same " + std::to_string(knocks.size())
+                    + " headset and together knocks and " + std::to_string(everywhere.size())
+                    + " actions, in " + std::to_string(percent) + "% of the reads");
+            if (std::string(name) == "play" && !std::getenv("KNOCKTHRU_TEST_RATE"))
+                check(percent < 70, label + ", play: the zones read under 70% as often");
+        }
+    }
+}
+
 // Calibration lowers the thresholds, so waving the controllers must not count.
 // The knock recordings are doubles, so one knock of each pair counts.
 void calibration_tests() {
@@ -543,8 +632,10 @@ int main(int argc, char** argv) {
     synthetic_tests();
     moving_after_test();
     pose_rate_tests();
+    knock_zone_tests();
     replay_tests();
     calibration_tests();
     calibrated_replay_tests();
+    knock_zone_replay_tests();
     return finish();
 }

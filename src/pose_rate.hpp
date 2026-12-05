@@ -1,6 +1,9 @@
 #pragma once
 
+#include "knock_detector.hpp"
+
 #include <chrono>
+#include <cmath>
 
 namespace knockthru {
 
@@ -11,6 +14,9 @@ namespace knockthru {
 // stay still, a medium read is enough. The first read that sees a controller
 // move switches to the fast rate, and the fast rate holds for `hold_s` after
 // the last movement, which covers the rest of a knock sequence.
+// A surface knock can land anywhere, but a headset knock lands near the headset and a together knock with
+// the controllers near each other. So with surface knocks off, a moving controller reads
+// fast only in such a knock zone, and the medium read checks for one.
 // The host tests replay the recordings through it, as the pose thread reads.
 class PoseRate {
 public:
@@ -19,13 +25,32 @@ public:
     std::chrono::milliseconds idle{50};
     double moving_speed = 0.1; // m/s, a controller faster than this is moving
     double hold_s = 0.5;
+    // Headset knocks landed 0.13 to 0.18 m from the headset and together knocks 0.07 to 0.15 m apart in the
+    // recordings. The margin is for the 10 ms until the medium read sees a controller arrive: 7 cm at the
+    // headset, 5 cm for two controllers closing in together. The replays hear every headset and together
+    // knock the same as reading fast everywhere, also at calibrated thresholds.
+    double near_headset = 0.25; // m, a controller this close to the headset could knock it
+    double near_together = 0.20; // m, controllers this close could knock together
 
-    // `controllers` is how many controllers returned a valid pose, and
-    // `fastest` is the speed of the fastest one, in m/s.
-    std::chrono::milliseconds next(double t, int controllers, double fastest) {
+    // Whether a controller is in a knock zone. A null position is a device without a valid pose.
+    bool near(const Vec3* hmd, const Vec3* left, const Vec3* right) const {
+        const auto distance = [](const Vec3& a, const Vec3& b) {
+            return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        };
+        if (left && right && distance(*left, *right) < near_together) return true;
+        if (!hmd) return false;
+        for (const auto* controller : {left, right})
+            if (controller && distance(*controller, *hmd) < near_headset) return true;
+        return false;
+    }
+
+    // `controllers` is how many controllers returned a valid pose, `fastest` is the speed of the fastest
+    // one, in m/s, and `in_zone` is near() for the same read, or true when surface knocks need fast reads
+    // anywhere.
+    std::chrono::milliseconds next(double t, int controllers, double fastest, bool in_zone = true) {
         if (!controllers) return idle;
         if (fastest > moving_speed) moved_t_ = t;
-        return t - moved_t_ < hold_s ? fast : still;
+        return t - moved_t_ < hold_s && in_zone ? fast : still;
     }
 
 private:
