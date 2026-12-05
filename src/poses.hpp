@@ -113,6 +113,10 @@ public:
         samples.swap(samples_);
     }
 
+    // Whether a moving controller reads fast wherever it is, as surface knocks need, or only in a knock
+    // zone near the headset or the other controller. See PoseRate.
+    void set_anywhere(bool on) { anywhere_ = on; }
+
 private:
     void loop(const Clock& clock) {
         PoseSampler sampler;
@@ -134,18 +138,22 @@ private:
             }
             int controllers = 0;
             double fastest = 0;
+            std::array<const Vec3*, 3> positions{};
             for (std::size_t i = 0; i < count; ++i) {
+                positions[static_cast<int>(read[i].device)] = &read[i].position;
                 if (read[i].device == Device::Hmd) continue;
                 ++controllers;
                 fastest = std::max(fastest, norm(read[i].velocity));
             }
-            ticker.tick(rate.next(t, controllers, fastest), now);
+            const bool in_zone = anywhere_ || rate.near(positions[0], positions[1], positions[2]);
+            ticker.tick(rate.next(t, controllers, fastest, in_zone), now);
         }
     }
 
     std::mutex mutex_;
     std::vector<PoseSample> samples_;
     std::atomic<bool> stop_{false};
+    std::atomic<bool> anywhere_{true};
     std::thread thread_; // last, so it starts after the members it uses
 };
 

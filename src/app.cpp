@@ -340,6 +340,11 @@ void App::run() {
             }
         }
 
+        // Surface knocks can land anywhere, so only with them off do the other kinds read fast in their
+        // zones. It reads the detector's config, which calibration sets to every kind, so calibration reads
+        // fast everywhere. A bug report recording does too, so a knock the zones missed can be replayed at
+        // full speed.
+        poses_.set_anywhere(detector_.config().enabled[static_cast<int>(KnockKind::Surface)] || recording_);
         poses_.take(samples_);
 #ifdef KNOCKTHRU_TEST_HOOK
         replay_poses(t);
