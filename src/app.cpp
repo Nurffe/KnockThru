@@ -153,7 +153,8 @@ private:
     void start_tour();
     void read_room_view();
     void read_opaque();
-    bool toggle_room_view(const std::string& why);
+    bool toggle_room_view(const std::string& why, bool finger = false);
+    void feedback(bool finger, int buzzes, double t);
     bool toggle_setting(KnockAction action, const std::string& why);
     bool run_action(KnockAction action, const KnockEvent& event, const std::string& why, double t);
     bool save(const std::function<void()>& write, bool keep = true);
@@ -192,6 +193,7 @@ private:
 
     std::future<RoomViewResult> room_view_job_;
     bool room_view_job_toggles_ = false;
+    bool room_view_job_finger_ = false; // the toggle came from a finger knock
     double room_view_started_ = 0; // clock time the job started
     std::optional<double> room_view_ms_; // how long the last job took
     bool room_view_failed_ = false;
@@ -848,7 +850,7 @@ void App::collect_jobs(double t) {
                 "A Steam update moved the Room View button. Update KnockThru in Settings";
             if (toggled) {
                 show("Passthrough not changed: Room View button not found", true);
-                haptics_.buzz(3, t);
+                feedback(room_view_job_finger_, 3, t);
             }
         } catch (const std::exception& error) {
             room_view_failed_ = true;
@@ -859,7 +861,7 @@ void App::collect_jobs(double t) {
                 : reason;
             if (toggled) {
                 show("Passthrough not changed: " + reason, true);
-                haptics_.buzz(3, t);
+                feedback(room_view_job_finger_, 3, t);
             } else if (state_.message != reason) {
                 show(reason, true);
             }
@@ -1274,7 +1276,7 @@ void App::read_opaque() {
     }
 }
 
-bool App::toggle_room_view(const std::string& why) {
+bool App::toggle_room_view(const std::string& why, bool finger) {
     if (room_view_job_.valid() && room_view_job_toggles_) {
         log("Ignored" + why + ": passthrough is still switching");
         return false;
@@ -1282,6 +1284,7 @@ bool App::toggle_room_view(const std::string& why) {
     if (room_view_job_.valid()) room_view_job_.wait(); // a plain read, at most a few ms
     const RoomView room_view(config_.debug_port);
     room_view_job_toggles_ = true;
+    room_view_job_finger_ = finger;
     room_view_started_ = clock_.now();
     room_view_job_ = std::async(std::launch::async, [room_view, why] {
         const bool on = room_view.toggle();
@@ -1290,9 +1293,18 @@ bool App::toggle_room_view(const std::string& why) {
     return true;
 }
 
+// A finger knock with finger_sounds on plays Steam's positive or negative sound instead of buzzing.
+void App::feedback(bool finger, int buzzes, double t) {
+    if (finger && config_.finger_sounds && config_.sounds
+        && play_sound(buzzes == 3 ? Sound::Negative : Sound::Positive))
+        return;
+    haptics_.buzz(buzzes, t);
+}
+
 // One buzz after a double, two after a triple, three on failure. Returns whether the action started.
 bool App::run_action(KnockAction action, const KnockEvent& event, const std::string& why, double t) {
     const int buzzes = event.count - 1;
+    const bool finger = event.kind == KnockKind::Finger;
     const auto tick_tour = [&] {
         if (!tour_) return;
         if (tour_->step == Step::Double && event.count == 2) tour_->double_t = t;
@@ -1300,9 +1312,9 @@ bool App::run_action(KnockAction action, const KnockEvent& event, const std::str
     };
     switch (action) {
     case KnockAction::Passthrough:
-        if (toggle_room_view(why)) {
+        if (toggle_room_view(why, finger)) {
             // Buzz now, because the switch can take a second. A failure buzzes 3 times later.
-            haptics_.buzz(buzzes, t);
+            feedback(finger, buzzes, t);
             tick_tour();
             return true;
         }
@@ -1312,7 +1324,7 @@ bool App::run_action(KnockAction action, const KnockEvent& event, const std::str
         // Steam clicks when passthrough switches, so KnockThru clicks only for these.
         const bool changed = toggle_setting(action, why);
         if (changed) play_click();
-        haptics_.buzz(changed ? buzzes : 3, t);
+        feedback(finger, changed ? buzzes : 3, t);
         if (changed) tick_tour();
         return changed;
     }

@@ -25,6 +25,7 @@ struct AppConfig {
     bool paused = false;
     bool classic_bar_icon = false; // logo colors on the dashboard bar, untinted
     bool sounds = true;
+    bool finger_sounds = false; // finger taps play Steam's sounds instead of buzzing
     bool tour_done = false;
     bool check_updates = true;
     bool advanced_warning_off = false; // Advanced in Settings opens without its warning

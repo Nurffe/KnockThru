@@ -85,7 +85,7 @@ void merge(AppConfig& config, const json& file, const fs::path& path, Source sou
     const std::map<std::string, bool*> flags{{"paused", &config.paused},
         {"classic_bar_icon", &config.classic_bar_icon}, {"sounds", &config.sounds},
         {"tour_done", &config.tour_done}, {"check_updates", &config.check_updates},
-        {"advanced_warning_off", &config.advanced_warning_off}};
+        {"advanced_warning_off", &config.advanced_warning_off}, {"finger_sounds", &config.finger_sounds}};
     for (const auto& [key, value] : file.items()) {
         if (key == "knock_types") {
             if (!value.is_array()) fail("knock_types must be a list");

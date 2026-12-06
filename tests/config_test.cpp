@@ -40,13 +40,15 @@ int main() {
     check(!fs::exists(user / "calibration.json"), "reset deletes calibration.json");
     check(fs::exists(user / "application.log"), "reset keeps application.log");
     const auto after = load_config(install);
-    check(!after.tour_done && !after.paused, "settings are back to defaults after reset");
+    check(!after.tour_done && !after.paused && !after.finger_sounds,
+        "settings are back to defaults after reset");
     check(after.check_updates, "the daily update check is on by default");
 
     std::ofstream(user / "config.json") << R"({"paused": true, "classic_bar_icon": true, "sounds": false,
-        "tour_done": true, "check_updates": false})";
+        "tour_done": true, "check_updates": false, "finger_sounds": true})";
     const auto flags = load_config(install);
-    check(flags.paused && flags.classic_bar_icon && !flags.sounds && flags.tour_done && !flags.check_updates,
+    check(flags.paused && flags.classic_bar_icon && !flags.sounds && flags.tour_done && !flags.check_updates
+            && flags.finger_sounds,
         "every true or false setting loads from config.json");
     std::ofstream(user / "config.json") << R"({"sounds": "yes"})";
     check(expect_throw([&] { load_config(install); }, "sounds must be true or false"),

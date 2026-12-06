@@ -22,18 +22,19 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr const char* kClick = "deck_ui_misc_10.wav";
+constexpr const char* kFiles[] = {
+    "deck_ui_misc_10.wav", "confirmation_positive.wav", "confirmation_negative.wav"};
 constexpr float kGain = 0.25f;
 
-// SteamVR's copy of the click, or Steam's copy of the same file.
-fs::path click_file() {
+// SteamVR's copy of a sound, or Steam's copy of the same file.
+fs::path sound_file(const char* file) {
     std::vector<fs::path> candidates = {"/opt/steamvr/resources/webinterface/dashboard/sounds"};
     if (const auto home = home_directory(); !home.empty())
         for (const char* steam : {".local/share/Steam", ".steam/steam"})
             candidates.push_back(home / steam / "steamui" / "sounds");
     for (const auto& directory : candidates) {
         std::error_code error;
-        if (fs::is_regular_file(directory / kClick, error)) return directory / kClick;
+        if (fs::is_regular_file(directory / file, error)) return directory / file;
     }
     return {};
 }
@@ -117,8 +118,8 @@ struct PulseSimple {
 
 class Player {
 public:
-    Player() {
-        std::thread([this] { run(); }).detach();
+    explicit Player(const char* file) : ready_(load_clip(sound_file(file)) && PulseSimple().load()) {
+        std::thread([this, file] { run(file); }).detach();
     }
 
     void prepare() {
@@ -129,21 +130,23 @@ public:
         wake_.notify_one();
     }
 
-    void play() {
+    bool play() {
+        if (!ready_) return false;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             wanted_ = true;
             if (pending_ < 2) ++pending_; // a burst of presses plays at most twice more
         }
         wake_.notify_one();
+        return true;
     }
 
 private:
     static constexpr auto kIdleClose = std::chrono::seconds(10); // the delay Steam's UI uses
 
-    void run() {
+    void run(const char* file) {
         PulseSimple pulse;
-        const auto clip = load_clip(click_file());
+        const auto clip = load_clip(sound_file(file));
         if (!clip || !pulse.load()) return;
         const PulseSimple::SampleSpec spec{PulseSimple::kS16LE, clip->rate, clip->channels};
         // A 20 ms target buffer keeps the click close to the press.
@@ -181,6 +184,7 @@ private:
         }
     }
 
+    const bool ready_; // checked up front, so play() can say at once whether it can play
     std::mutex mutex_;
     std::condition_variable wake_;
     bool wanted_ = false; // a caller asked for an open stream
@@ -188,14 +192,21 @@ private:
 };
 
 // Never destroyed, because its thread runs until the process exits.
-Player& player() {
-    static Player* const instance = new Player;
-    return *instance;
+Player& player(Sound sound) {
+    static std::mutex mutex;
+    static Player* players[std::size(kFiles)] = {};
+    const std::lock_guard<std::mutex> lock(mutex);
+    Player*& slot = players[static_cast<size_t>(sound)];
+    if (!slot) slot = new Player(kFiles[static_cast<size_t>(sound)]);
+    return *slot;
 }
 
 } // namespace
 
-void prepare_click() { player().prepare(); }
-void play_click() { player().play(); }
+void prepare_click() { player(Sound::Click).prepare(); }
+void play_click() { play_sound(Sound::Click); }
+// shortcut: a missing sound server is not detected up front, so that tap is silent, not buzzed.
+// Upgrade if anyone reports silence on a Frame (PipeWire always runs there).
+bool play_sound(Sound sound) { return player(sound).play(); }
 
 } // namespace knockthru

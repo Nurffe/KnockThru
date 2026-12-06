@@ -15,6 +15,7 @@ Put your settings in `~/.config/knockthru/config.json`. This file survives updat
 - `classic_bar_icon`: `true` shows the dashboard bar icon in the logo colors. The default `false` shows the logo in grey, and white on hover, like Steam's own icons.
 - `check_updates`: `false` stops the daily update check. By default, KnockThru asks GitHub for the latest release once a day, a minute after it starts. **Check for updates** in Settings works either way.
 - `sounds`: `false` silences the click. By default, KnockThru plays SteamVR's dashboard click when a knock switches the style or the performance graph, and on panel buttons. Steam already clicks when passthrough changes.
+- `finger_sounds`: `true` makes finger taps play Steam's positive sound when the tap acts, and its negative sound when the action fails, instead of buzzing the controllers. It needs `sounds` on and Steam's sound files. Without them, taps buzz. Sounds follow the headset volume, so at volume 0 a finger tap gives no feedback. The default is `false`.
 - `knock_actions`: what each kind of knock (`together`, `surface`, `headset`, or `finger`) does twice (`"2"`) and thrice (`"3"`): `passthrough`, `style`, `perf_graph`, or `none`. Kinds and counts you leave out keep their default. **Knock actions** in Settings writes this key, and sets every kind the same. For example, this makes knocking thrice on the headset show and hide the performance graph:
 
   ```json
